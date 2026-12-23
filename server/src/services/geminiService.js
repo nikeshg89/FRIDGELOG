@@ -75,8 +75,13 @@ function getApiKey() {
   return key;
 }
 
+export function normalizeGeminiModelName(rawModel) {
+  const cleaned = String(rawModel || '').trim().replace(/^models\//i, '');
+  return cleaned || 'gemini-3.5-flash-lite';
+}
+
 function getModelName() {
-  return (process.env.GEMINI_MODEL || env.geminiModel || 'gemini-2.5-flash').trim();
+  return normalizeGeminiModelName(process.env.GEMINI_MODEL || env.geminiModel);
 }
 
 export function isGeminiConfigured() {

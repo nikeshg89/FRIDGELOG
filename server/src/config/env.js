@@ -19,6 +19,11 @@ if (isProd && (!jwtSecret || jwtSecret.length < 32)) {
   );
 }
 
+function normalizeGeminiModel(rawModel) {
+  const cleaned = String(rawModel || '').trim().replace(/^models\//i, '');
+  return cleaned || 'gemini-3.5-flash-lite';
+}
+
 export const env = {
   nodeEnv: NODE_ENV,
   isProd,
@@ -29,7 +34,7 @@ export const env = {
   jwtSecret: jwtSecret || 'dev-only-fridgelog-secret-change-in-production-min-32-chars',
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
   geminiApiKey: process.env.GEMINI_API_KEY || '',
-  geminiModel: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+  geminiModel: normalizeGeminiModel(process.env.GEMINI_MODEL),
   openFoodFactsUserAgent:
     process.env.OPEN_FOOD_FACTS_USER_AGENT ||
     'FridgeLog/1.0 (https://github.com/fridgelog; student-portfolio-project)',
