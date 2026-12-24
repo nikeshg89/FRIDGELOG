@@ -11,13 +11,16 @@ const { default: app } = await import('../src/app.js');
 const { connectDB, disconnectDB } = await import('../src/config/db.js');
 const { Recipe } = await import('../src/models/Recipe.js');
 const { addDaysToDateString, getTodayDateString } = await import('../src/utils/dateUtils.js');
+const { env, resolveAllowedOrigins } = await import('../src/config/env.js');
 
 const today = getTodayDateString();
 let userACookie;
 let userBCookie;
+let userAToken;
 let itemAId;
 let shoppingAId;
 let dbAvailable = true;
+const validOrigin = 'http://localhost:5173';
 
 describe('FRIDGELOG REST API Integration Tests', () => {
   before(async () => {
@@ -96,10 +99,127 @@ describe('FRIDGELOG REST API Integration Tests', () => {
     });
     assert.equal(login.status, 200);
     userACookie = login.headers['set-cookie'];
+    const authCookie = userACookie.find((cookie) => cookie.startsWith('fridgelog_token='));
+    userAToken = authCookie ? authCookie.split(';')[0].split('=')[1] : null;
+    assert.ok(userAToken);
 
     const me = await request(app).get('/api/auth/me').set('Cookie', userACookie);
     assert.equal(me.status, 200);
     assert.equal(me.body.user.email, 'alice@example.com');
+  });
+
+  it('enforces CSRF origin checks for cookie mutations', async (t) => {
+    if (!dbAvailable) return t.skip('MongoDB unavailable');
+
+    const missingHeaders = await request(app)
+      .post('/api/auth/logout')
+      .set('Cookie', userACookie);
+    assert.equal(missingHeaders.status, 403);
+
+    const invalidOrigin = await request(app)
+      .post('/api/auth/logout')
+      .set('Cookie', userACookie)
+      .set('Origin', 'https://attacker.example');
+    assert.equal(invalidOrigin.status, 403);
+
+    const malformedOrigin = await request(app)
+      .post('/api/auth/logout')
+      .set('Cookie', userACookie)
+      .set('Origin', 'not a url');
+    assert.equal(malformedOrigin.status, 403);
+
+    const invalidReferer = await request(app)
+      .post('/api/auth/logout')
+      .set('Cookie', userACookie)
+      .set('Referer', 'https://attacker.example/page');
+    assert.equal(invalidReferer.status, 403);
+
+    const malformedReferer = await request(app)
+      .post('/api/auth/logout')
+      .set('Cookie', userACookie)
+      .set('Referer', 'not a url');
+    assert.equal(malformedReferer.status, 403);
+
+    const validOriginRequest = await request(app)
+      .post('/api/auth/logout')
+      .set('Cookie', userACookie)
+      .set('Origin', validOrigin);
+    assert.equal(validOriginRequest.status, 200);
+
+    const validRefererRequest = await request(app)
+      .post('/api/auth/logout')
+      .set('Cookie', userACookie)
+      .set('Referer', `${validOrigin}/dashboard`);
+    assert.equal(validRefererRequest.status, 200);
+
+    const bearerOnly = await request(app)
+      .post('/api/food')
+      .set('Authorization', `Bearer ${userAToken}`)
+      .send({
+        productName: 'Bearer Item',
+        category: 'Vegetables',
+        quantity: 1,
+        unit: 'pcs',
+        purchaseDate: today,
+        expiryDate: addDaysToDateString(today, 2),
+      });
+    assert.equal(bearerOnly.status, 201);
+
+    const cookieAndBearer = await request(app)
+      .post('/api/food')
+      .set('Cookie', userACookie)
+      .set('Authorization', `Bearer ${userAToken}`)
+      .send({
+        productName: 'Cookie Precedence Item',
+        category: 'Vegetables',
+        quantity: 1,
+        unit: 'pcs',
+        purchaseDate: today,
+        expiryDate: addDaysToDateString(today, 2),
+      });
+    assert.equal(cookieAndBearer.status, 403);
+
+    const headRequest = await request(app)
+      .head('/api/auth/me')
+      .set('Cookie', userACookie);
+    assert.equal(headRequest.status, 200);
+
+    const optionsRequest = await request(app)
+      .options('/api/food')
+      .set('Cookie', userACookie)
+      .set('Origin', validOrigin)
+      .set('Access-Control-Request-Method', 'POST');
+    assert.equal(optionsRequest.status, 204);
+
+    env.allowedOrigins.add('https://allowed.example');
+    const suffixLookalike = await request(app)
+      .post('/api/auth/logout')
+      .set('Cookie', userACookie)
+      .set('Origin', 'https://allowed.example.evil');
+    assert.equal(suffixLookalike.status, 403);
+    env.allowedOrigins.delete('https://allowed.example');
+  });
+
+  it('validates production CLIENT_URL configuration', () => {
+    assert.throws(
+      () => resolveAllowedOrigins('production', ''),
+      /CLIENT_URL environment variable must be set/
+    );
+    assert.throws(
+      () => resolveAllowedOrigins('production', 'not a url'),
+      /CLIENT_URL must be a valid HTTP or HTTPS origin/
+    );
+    assert.throws(
+      () => resolveAllowedOrigins('production', 'http://localhost:5173'),
+      /must not use localhost or 127\.0\.0\.1/
+    );
+    assert.throws(
+      () => resolveAllowedOrigins('production', 'http://127.0.0.1:5173'),
+      /must not use localhost or 127\.0\.0\.1/
+    );
+
+    const origins = resolveAllowedOrigins('production', 'https://allowed.example');
+    assert.deepEqual([...origins], ['https://allowed.example']);
   });
 
   it('validates and creates pantry items for User A', async (t) => {
@@ -109,6 +229,7 @@ describe('FRIDGELOG REST API Integration Tests', () => {
     const badQty = await request(app)
       .post('/api/food')
       .set('Cookie', userACookie)
+      .set('Origin', validOrigin)
       .send({
         productName: 'Tomato',
         category: 'Vegetables',
@@ -123,6 +244,7 @@ describe('FRIDGELOG REST API Integration Tests', () => {
     const badDate = await request(app)
       .post('/api/food')
       .set('Cookie', userACookie)
+      .set('Origin', validOrigin)
       .send({
         productName: 'Milk',
         category: 'Dairy',
@@ -137,6 +259,7 @@ describe('FRIDGELOG REST API Integration Tests', () => {
     const ok = await request(app)
       .post('/api/food')
       .set('Cookie', userACookie)
+      .set('Origin', validOrigin)
       .send({
         productName: 'Tomato',
         category: 'Vegetables',
@@ -158,6 +281,7 @@ describe('FRIDGELOG REST API Integration Tests', () => {
     const updated = await request(app)
       .put(`/api/food/${itemAId}`)
       .set('Cookie', userACookie)
+      .set('Origin', validOrigin)
       .send({ quantity: 3 });
     assert.equal(updated.status, 200);
     assert.equal(updated.body.item.quantity, 3);
@@ -174,7 +298,10 @@ describe('FRIDGELOG REST API Integration Tests', () => {
     // User B cannot read, edit, or delete User A's item
     const getByB = await request(app).get(`/api/food/${itemAId}`).set('Cookie', userBCookie);
     assert.equal(getByB.status, 404);
-    const delByB = await request(app).delete(`/api/food/${itemAId}`).set('Cookie', userBCookie);
+    const delByB = await request(app)
+      .delete(`/api/food/${itemAId}`)
+      .set('Cookie', userBCookie)
+      .set('Origin', validOrigin);
     assert.equal(delByB.status, 404);
     const listB = await request(app).get('/api/food').set('Cookie', userBCookie);
     assert.equal(listB.body.count, 0);
@@ -199,6 +326,7 @@ describe('FRIDGELOG REST API Integration Tests', () => {
     const match = await request(app)
       .post('/api/recipes/match')
       .set('Cookie', userACookie)
+      .set('Origin', validOrigin)
       .send({ dietType: 'Vegetarian' });
     assert.equal(match.status, 200);
     assert.equal(match.body.matches[0].name, 'Vegetable Pulao');
@@ -206,6 +334,7 @@ describe('FRIDGELOG REST API Integration Tests', () => {
     const ai = await request(app)
       .post('/api/recipes/ai-generate')
       .set('Cookie', userACookie)
+      .set('Origin', validOrigin)
       .send({ dietType: 'Vegetarian', cuisine: 'Indian', maxTime: 45, difficulty: 'Easy' });
     assert.equal(ai.status, 200);
     assert.equal(ai.body.mode, 'local-fallback');
@@ -218,19 +347,22 @@ describe('FRIDGELOG REST API Integration Tests', () => {
     const create = await request(app)
       .post('/api/shopping')
       .set('Cookie', userACookie)
+      .set('Origin', validOrigin)
       .send({ itemName: 'Cumin Seeds', quantity: 100, unit: 'g', category: 'Spices', source: 'recipe' });
     assert.equal(create.status, 201);
     shoppingAId = create.body.item._id;
 
     const toggle = await request(app)
       .patch(`/api/shopping/${shoppingAId}/purchase`)
-      .set('Cookie', userACookie);
+      .set('Cookie', userACookie)
+      .set('Origin', validOrigin);
     assert.equal(toggle.status, 200);
     assert.equal(toggle.body.item.isPurchased, true);
 
     const del = await request(app)
       .delete(`/api/shopping/${shoppingAId}`)
-      .set('Cookie', userACookie);
+      .set('Cookie', userACookie)
+      .set('Origin', validOrigin);
     assert.equal(del.status, 200);
   });
 
@@ -240,6 +372,7 @@ describe('FRIDGELOG REST API Integration Tests', () => {
     const secondItem = await request(app)
       .post('/api/food')
       .set('Cookie', userACookie)
+      .set('Origin', validOrigin)
       .send({
         productName: 'Onion',
         category: 'Vegetables',
@@ -255,6 +388,7 @@ describe('FRIDGELOG REST API Integration Tests', () => {
     const consume1 = await request(app)
       .patch(`/api/food/${itemAId}/consume`)
       .set('Cookie', userACookie)
+      .set('Origin', validOrigin)
       .send({});
     assert.equal(consume1.status, 200);
     assert.equal(consume1.body.item.expiryStatus, 'Consumed');
@@ -262,6 +396,7 @@ describe('FRIDGELOG REST API Integration Tests', () => {
     const consume2 = await request(app)
       .patch(`/api/food/${secondItem.body.item._id}/consume`)
       .set('Cookie', userACookie)
+      .set('Origin', validOrigin)
       .send({});
     assert.equal(consume2.status, 200);
     assert.equal(consume2.body.item.expiryStatus, 'Consumed');
@@ -269,6 +404,7 @@ describe('FRIDGELOG REST API Integration Tests', () => {
     const fav1 = await request(app)
       .post('/api/recipes/favorites')
       .set('Cookie', userACookie)
+      .set('Origin', validOrigin)
       .send({
         name: 'Quick Jeera Rice',
         ingredients: ['Rice', 'Cumin'],
@@ -280,6 +416,7 @@ describe('FRIDGELOG REST API Integration Tests', () => {
     const fav2 = await request(app)
       .post('/api/recipes/favorites')
       .set('Cookie', userACookie)
+      .set('Origin', validOrigin)
       .send({
         name: 'Quick Tomato Soup',
         ingredients: ['Tomato', 'Garlic'],
@@ -288,7 +425,10 @@ describe('FRIDGELOG REST API Integration Tests', () => {
       });
     assert.equal(fav2.status, 201);
 
-    const del = await request(app).delete(`/api/food/${itemAId}`).set('Cookie', userACookie);
+    const del = await request(app)
+      .delete(`/api/food/${itemAId}`)
+      .set('Cookie', userACookie)
+      .set('Origin', validOrigin);
     assert.equal(del.status, 200);
   });
 });

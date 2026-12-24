@@ -68,39 +68,44 @@ export function csrfOriginCheck(req, res, next) {
   const safeMethods = new Set(['GET', 'HEAD', 'OPTIONS']);
   if (safeMethods.has(req.method)) return next();
 
-  // Only enforce when cookie auth is present without explicit Bearer header
+  // requireAuth prefers the cookie, so a Bearer header is not a CSRF bypass
+  // when a cookie is also present.
   const hasCookie = Boolean(req.cookies?.[AUTH_COOKIE_NAME]);
-  if (!hasCookie || req.headers.authorization?.startsWith('Bearer ')) {
-    return next();
-  }
+  const authorization = req.headers.authorization;
+  const hasBearer =
+    typeof authorization === 'string' &&
+    authorization.startsWith('Bearer ') &&
+    authorization.slice(7).trim().length > 0;
+
+  if (!hasCookie && hasBearer) return next();
+  if (!hasCookie) return next();
 
   const origin = req.headers.origin;
   const referer = req.headers.referer;
-  const allowedOrigins = new Set([
-    env.clientUrl,
-    'http://localhost:5173',
-    'http://127.0.0.1:5173',
-    'http://localhost:4173',
-    'http://127.0.0.1:4173',
-  ]);
 
   if (origin) {
-    if (!allowedOrigins.has(origin)) {
+    try {
+      const originValue = new URL(origin).origin;
+      if (origin !== originValue || !env.allowedOrigins.has(originValue)) {
+        return next(new ApiError(403, 'Request blocked due to invalid origin.'));
+      }
+      return next();
+    } catch {
       return next(new ApiError(403, 'Request blocked due to invalid origin.'));
     }
-    return next();
   }
 
   if (referer) {
     try {
       const refOrigin = new URL(referer).origin;
-      if (!allowedOrigins.has(refOrigin)) {
+      if (!env.allowedOrigins.has(refOrigin)) {
         return next(new ApiError(403, 'Request blocked due to invalid referer origin.'));
       }
+      return next();
     } catch {
       return next(new ApiError(403, 'Invalid referer header.'));
     }
   }
 
-  next();
+  return next(new ApiError(403, 'Origin verification failed.'));
 }

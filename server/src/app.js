@@ -8,6 +8,7 @@ import rateLimit from 'express-rate-limit';
 import { env } from './config/env.js';
 import { csrfOriginCheck } from './middleware/authMiddleware.js';
 import { errorHandler, notFoundHandler } from './middleware/errorMiddleware.js';
+import { ApiError } from './utils/ApiError.js';
 
 import authRoutes from './routes/authRoutes.js';
 import dashboardRoutes from './routes/dashboardRoutes.js';
@@ -31,21 +32,13 @@ export function createApp() {
   );
 
   // CORS configuration supporting HTTP-only cookies
-  const allowedOrigins = new Set([
-    env.clientUrl,
-    'http://localhost:5173',
-    'http://127.0.0.1:5173',
-    'http://localhost:4173',
-    'http://127.0.0.1:4173',
-  ]);
-
   app.use(
     cors({
       origin(origin, callback) {
-        if (!origin || allowedOrigins.has(origin)) {
+        if (!origin || env.allowedOrigins.has(origin)) {
           return callback(null, true);
         }
-        return callback(new Error('Not allowed by CORS policy'));
+        return callback(new ApiError(403, 'Not allowed by CORS policy'));
       },
       credentials: true,
     })
